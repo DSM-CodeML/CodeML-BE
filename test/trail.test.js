@@ -45,6 +45,8 @@ async function markSolved(userId, ...problemIds) {
   }
 }
 
+const ALL_PROBLEM_IDS = Array.from({ length: 26 }, (_, i) => i + 1); // 시드된 문제 전부
+
 const lessonsOf = (body, chapterN = 1) => body.chapters.find((c) => c.n === chapterN).lessons;
 const statuses = (body) => lessonsOf(body).map((l) => l.status);
 
@@ -117,12 +119,50 @@ describe("GET /api/trail", () => {
 
   it("문제가 없는 레슨은 done 이 되지 않고, startProblemId 는 null", async () => {
     const { userId, accessToken } = await newMember("trail-empty");
-    await markSolved(userId, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12); // 문제가 있는 레슨 전부
-    const body = await trailOf(accessToken);
+    await markSolved(userId, ...ALL_PROBLEM_IDS);
+    const lesson = await TrailLesson.create({ chapterId: 1, ord: 8, title: "Empty", tag: "Foundation" });
+    try {
+      const body = await trailOf(accessToken);
+      assert.deepEqual(statuses(body), [...Array(7).fill("done"), "current"]);
+      const empty = lessonsOf(body)[7];
+      assert.equal(empty.startProblemId, null);
+      assert.ok(empty.steps.every((s) => s.problems.length === 0));
+    } finally {
+      await lesson.destroy();
+    }
+  });
+
+  it("Loops / Functions: 단계별 문제가 있고, 앞 레슨을 다 풀면 차례로 current", async () => {
+    const { userId, accessToken } = await newMember("trail-loops");
+    await markSolved(userId, ...ALL_PROBLEM_IDS.filter((id) => id <= 12));
+    let body = await trailOf(accessToken);
     assert.deepEqual(statuses(body), ["done", "done", "done", "done", "done", "current", "todo"]);
-    const loops = lessonsOf(body)[5];
-    assert.equal(loops.startProblemId, null);
-    assert.ok(loops.steps.every((s) => s.problems.length === 0));
+    const titles = (l) => l.steps.map((s) => [s.type, s.problems.map((p) => p.title)]);
+    assert.deepEqual(titles(lessonsOf(body)[5]), [
+      ["basic", ["Count up", "Count down", "Repeat a word", "Sum to N"]],
+      ["practice", ["Times table", "Count even numbers"]],
+      ["test", ["Sum until zero"]],
+    ]);
+    assert.deepEqual(titles(lessonsOf(body)[6]), [
+      ["basic", ["Square a number", "Greet with a function", "Larger of two", "Even or odd"]],
+      ["practice", ["Rectangle area", "Min and max"]],
+      ["test", ["Grade calculator"]],
+    ]);
+    assert.equal(lessonsOf(body)[5].startProblemId, 13);
+
+    await markSolved(userId, 13, 14, 15, 16, 17, 18, 19);
+    body = await trailOf(accessToken);
+    assert.deepEqual(statuses(body), ["done", "done", "done", "done", "done", "done", "current"]);
+    assert.equal(lessonsOf(body)[6].startProblemId, 20);
+  });
+
+  it("트레일을 다 풀면 전부 done, currentLessonId 는 null", async () => {
+    const { userId, accessToken } = await newMember("trail-finished");
+    await markSolved(userId, ...ALL_PROBLEM_IDS);
+    const body = await trailOf(accessToken);
+    assert.deepEqual(statuses(body), Array(7).fill("done"));
+    assert.equal(body.currentLessonId, null);
+    assert.equal(lessonsOf(body)[6].startProblemId, 20);
   });
 
   it("startProblemId: 안 푼 첫 문제, 다 풀었으면 첫 문제", async () => {
